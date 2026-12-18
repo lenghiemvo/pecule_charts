@@ -4,6 +4,10 @@ metadata:
   name: {{ include "pecule.fullname" . }}
   labels:
     {{- include "pecule.labels" . | nindent 4 }}
+{{- with .Values.deploymentAnnotations }}
+  annotations:
+{{ toYaml . | indent 8 }}
+{{- end }}
 spec:
   replicas: {{ .Values.replicaCount }}
   strategy:

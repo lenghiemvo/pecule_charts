@@ -162,6 +162,7 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+deploymentAnnotations: {}
 podAnnotations: {}
 podLabels: {}
 extraEnv: []
