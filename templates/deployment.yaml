@@ -1,0 +1,177 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pecule.fullname" . }}
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "pecule.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if not .Values.secrets.existingSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "pecule.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "pecule.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- if .Values.database.enabled }}
+      initContainers:
+        - name: wait-for-database
+          image: {{ .Values.waitForDatabase.image }}
+          command: ["sh", "-c", "until nc -z {{ include "pecule.db.fullname" . }} 3306; do echo 'en attente de la base…'; sleep 3; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+      {{- end }}
+      containers:
+        - name: pecule
+          image: {{ include "pecule.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "pecule.fullname" . }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            {{- range $k := list "API_TOKEN" "SETUP_CODE" "SYNC_TOKEN" "SECRET_KEY" }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" $ }}
+                  key: {{ $k }}
+                  {{- if eq $k "SETUP_CODE" }}
+                  optional: true   # absent : API_TOKEN en tient lieu
+                  {{- end }}
+            {{- end }}
+            {{- if and .Values.secrets.existingSecret .Values.database.enabled }}
+            # Secret externe (Vault/CSI...) : DATABASE_URL est composée ici à partir de DB_PASSWORD
+            # (mot de passe alphanumérique conseillé : il n'est pas encodé pour une URL).
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DB_PASSWORD
+            - name: DATABASE_URL
+              value: {{ printf "mysql://%s:$(DB_PASSWORD)@%s:3306/%s" .Values.database.user (include "pecule.db.fullname" .) .Values.database.name | quote }}
+            {{- if .Values.database.demo.enabled }}
+            - name: DEMO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DEMO_DB_PASSWORD
+            - name: DEMO_DATABASE_URL
+              value: {{ printf "mysql://%s:$(DEMO_DB_PASSWORD)@%s:3306/%s" .Values.database.demo.user (include "pecule.db.fullname" .) .Values.database.demo.name | quote }}
+            {{- end }}
+            {{- else }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DATABASE_URL
+            {{- if and .Values.database.enabled .Values.database.demo.enabled }}
+            - name: DEMO_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DEMO_DATABASE_URL
+                  optional: true
+            {{- end }}
+            {{- end }}
+            {{- range $k, $_ := .Values.secrets.extra }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" $ }}
+                  key: {{ $k }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 5
+            failureThreshold: 120   # migrations + sauvegarde avant migration
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: sauvegardes
+              mountPath: /app/data/sauvegardes
+            {{- if .Values.secretsStore.enabled }}
+            - name: secrets-store
+              mountPath: {{ .Values.secretsStore.mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: sauvegardes
+          {{- if .Values.persistence.nfs.server }}
+          nfs:
+            server: {{ .Values.persistence.nfs.server | quote }}
+            path: {{ required "persistence.nfs.path est requis" .Values.persistence.nfs.path | quote }}
+          {{- else if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-sauvegardes" (include "pecule.fullname" .)) .Values.persistence.existingClaim }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- if .Values.secretsStore.enabled }}
+        - name: secrets-store
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ required "secretsStore.secretProviderClass est requis" .Values.secretsStore.secretProviderClass | quote }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

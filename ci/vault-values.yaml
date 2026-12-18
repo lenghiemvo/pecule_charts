@@ -1,0 +1,9 @@
+# Secrets fournis par le CSI Secrets Store (Vault)
+secrets:
+  existingSecret: pecule-secrets
+secretsStore:
+  enabled: true
+  secretProviderClass: pecule-vault
+database:
+  demo:
+    enabled: false

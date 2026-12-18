@@ -1,0 +1,90 @@
+{{- if and .Values.database.enabled .Values.database.backup.enabled }}
+{{- $ownPvc := and (not .Values.database.backup.existingClaim) (not .Values.database.backup.nfs.server) }}
+{{- if $ownPvc }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "pecule.db.fullname" . }}-dumps
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.database.backup.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.database.backup.size }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "pecule.db.fullname" . }}-backup
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.database.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ include "pecule.name" . }}-db-backup
+            app.kubernetes.io/instance: {{ .Release.Name }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          {{- with (default .Values.nodeSelector .Values.database.nodeSelector) }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with (default .Values.affinity .Values.database.affinity) }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with (default .Values.tolerations .Values.database.tolerations) }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: dump
+              image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
+              env:
+                - name: MARIADB_PWD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ include "pecule.secretName" . }}
+                      key: DB_PASSWORD
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -e
+                  f=/dumps/pecule-$(date +%Y%m%d-%H%M%S).sql.gz
+                  mariadb-dump -h {{ include "pecule.db.fullname" . }} -u{{ .Values.database.user }} --single-transaction --routines --no-tablespaces {{ .Values.database.name }} | gzip > "$f"
+                  find /dumps -name 'pecule-*.sql.gz' -mtime +{{ .Values.database.backup.retentionDays }} -delete
+                  echo "sauvegarde : $f"
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                {{- toYaml .Values.database.backup.resources | nindent 16 }}
+              volumeMounts:
+                - name: dumps
+                  mountPath: /dumps
+          volumes:
+            - name: dumps
+              {{- if .Values.database.backup.nfs.server }}
+              nfs:
+                server: {{ .Values.database.backup.nfs.server | quote }}
+                path: {{ required "database.backup.nfs.path est requis" .Values.database.backup.nfs.path | quote }}
+              {{- else }}
+              persistentVolumeClaim:
+                claimName: {{ default (printf "%s-dumps" (include "pecule.db.fullname" .)) .Values.database.backup.existingClaim }}
+              {{- end }}
+{{- end }}

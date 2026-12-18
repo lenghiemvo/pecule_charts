@@ -1,0 +1,30 @@
+Pécule {{ .Chart.AppVersion }} installé : {{ include "pecule.appUrl" . }}
+
+{{- if not .Values.ingress.enabled }}
+
+Sans Ingress, accès par port-forward (APP_URL doit rester http://localhost:{{ .Values.service.port }}) :
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "pecule.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+{{- end }}
+
+Lien du premier démarrage (création du foyer) :
+  SETUP_CODE=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "pecule.secretName" . }} -o jsonpath='{.data.SETUP_CODE}' | base64 -d)
+  echo "{{ include "pecule.appUrl" . }}/#code=$SETUP_CODE"
+
+Contrôle de l'installation :
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "pecule.fullname" . }} -- node scripts/doctor.mjs
+
+{{- if not .Values.persistence.enabled }}
+
+ATTENTION : persistence.enabled=false, les sauvegardes disparaîtront au redémarrage.
+{{- end }}
+{{- if and (not .Values.secrets.existingSecret) (not .Values.secrets.secretKey) }}
+
+Secrets tirés au hasard et conservés dans le Secret « {{ include "pecule.secretName" . }} » (annotation resource-policy: keep).
+Sauvegardez SECRET_KEY avec vos sauvegardes : la perdre rend illisibles les clés gardées en base.
+{{- end }}
+
+{{- if .Values.database.enabled }}
+
+Base MariaDB : service {{ include "pecule.db.fullname" . }}:3306 (volume {{ .Values.database.persistence.size }}).
+Les mots de passe ne s'appliquent qu'à la création du volume de la base.
+{{- end }}

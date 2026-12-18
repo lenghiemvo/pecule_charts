@@ -1,0 +1,18 @@
+secrets:
+  apiToken: "0123456789abcdef0123456789abcdef"
+  setupCode: "0123456789abcdef"
+  syncToken: "sync-token-for-ci"
+  secretKey: "fedcba9876543210fedcba9876543210"
+  dbPassword: "ci-db-password"
+  dbRootPassword: "ci-root-password"
+  demoDbPassword: "ci-demo-password"
+ingress:
+  enabled: true
+  className: nginx
+  hosts: [{host: pecule.test, paths: [{path: /, pathType: Prefix}]}]
+  tls: [{secretName: pecule-tls, hosts: [pecule.test]}]
+database:
+  backup:
+    enabled: true
+  networkPolicy:
+    enabled: true

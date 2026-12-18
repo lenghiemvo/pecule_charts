@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "pecule.fullname" . }}-test
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+spec:
+  restartPolicy: Never
+  containers:
+    - name: health
+      image: {{ .Values.waitForDatabase.image }}
+      command: ["wget", "-qO-", "http://{{ include "pecule.fullname" . }}:{{ .Values.service.port }}/api/health"]

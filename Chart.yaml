@@ -1,0 +1,11 @@
+apiVersion: v2
+name: pecule
+description: Pécule — gestion de budget familial auto-hébergée (appli Node + MariaDB)
+type: application
+version: 0.1.0
+appVersion: "1.34.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/Enki-Engineer/pecule
+sources:
+  - https://github.com/Enki-Engineer/pecule
+keywords: [pecule, budget, finance, mariadb]

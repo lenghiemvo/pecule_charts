@@ -1,0 +1,173 @@
+# Valeurs par défaut du chart Pécule. Équivalent Kubernetes du docker-compose.yml du dépôt.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/enki-engineer/pecule   # PECULE_IMAGE
+  tag: ""                                    # vide = appVersion du chart
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Une seule réplique : volume de sauvegardes RWO et migrations de base au démarrage.
+replicaCount: 1
+
+# --- Configuration de l'appli (ConfigMap) -----------------------------------
+config:
+  # Adresse exacte ouverte dans le navigateur (APP_URL). Vide : déduite de l'Ingress
+  # (https si tls, sinon http), à défaut http://localhost:3000 (port-forward).
+  appUrl: ""
+  nodeEnv: production
+  trustProxy: "1"              # nombre de proxys devant Pécule (Ingress = 1)
+  syncIntervalMinutes: "60"    # 0 = jamais
+  updateCheck: "1"             # 0 = ne jamais interroger GitHub
+  updateRepo: ""
+  backupBeforeMigration: "1"
+  vapidContact: ""
+  # Variables non secrètes supplémentaires (clé: valeur), ex. AI_MODEL, AI_EFFORT, AI_ASSISTANT_EFFORT,
+  # AI_STT_DEPLOYMENT, AI_TTS_VOICE, AI_FOUNDRY_RESOURCE, COINSTATS_OWNER
+  extra: {}
+
+# --- Secrets ------------------------------------------------------------------
+secrets:
+  # Secret existant à utiliser à la place de celui du chart. Clés attendues :
+  #   API_TOKEN, SETUP_CODE, SYNC_TOKEN, SECRET_KEY, DATABASE_URL
+  #   (+ DB_PASSWORD, DB_ROOT_PASSWORD, DEMO_DB_PASSWORD, DEMO_DATABASE_URL si database.enabled=true)
+  existingSecret: ""   # ex. "pecule-secrets" (synchronisé par le CSI Secrets Store, voir secretsStore)
+  # Garde le Secret si la release est désinstallée (SECRET_KEY chiffre des clés en base : la perdre les rend illisibles).
+  keep: true
+  # Valeurs imposées. Vides = tirées au hasard à la 1re install puis conservées (lookup).
+  # En GitOps (Argo CD, helm template), `lookup` ne voit pas le cluster : fixer ces valeurs ou utiliser existingSecret.
+  apiToken: ""        # 32 caractères min
+  setupCode: ""       # 16 caractères min
+  syncToken: ""
+  secretKey: ""       # 32 caractères min. Ne jamais changer sans ressaisir les clés en base.
+  dbPassword: ""
+  demoDbPassword: ""
+  dbRootPassword: ""
+  # Variables secrètes facultatives (clé: valeur) : FINTA_API_KEY, AI_FOUNDRY_API_KEY, COINSTATS_API_KEY,
+  # COINGECKO_DEMO_KEY…
+  extra: {}
+
+# --- Secrets Store CSI Driver (Vault, etc.) ---------------------------------------
+# Le Secret Kubernetes défini dans `secretObjects` d'une SecretProviderClass n'est créé que lorsqu'un pod monte
+# le volume CSI correspondant. Avec secrets.existingSecret, activer ceci pour que l'appli (et MariaDB) le montent.
+secretsStore:
+  enabled: false
+  secretProviderClass: ""        # ex. pecule-vault (même namespace que la release)
+  mountPath: /mnt/secrets-store  # où les fichiers des secrets apparaissent dans les conteneurs
+
+# --- Base de données : serveur MariaDB déployé par le chart ----------------------
+# Pécule ne gère que MySQL/MariaDB (pas PostgreSQL) : le chart déploie donc son propre MariaDB.
+database:
+  enabled: true        # false = MariaDB/MySQL externe (externalDatabase)
+  image:
+    repository: mariadb
+    tag: "11.8"
+    pullPolicy: IfNotPresent
+  name: pecule
+  user: pecule
+  maxAllowedPacket: 256M
+  # Fragment my.cnf ajouté dans /etc/mysql/conf.d/ (surcharge possible)
+  extraConfig: |
+    [mariadb]
+    character-set-server = utf8mb4
+    collation-server = utf8mb4_unicode_ci
+  # Base du mode démo (données fictives) : base et utilisateur à part, créés une seule fois à l'initialisation
+  # du volume (comme le compose). Sur une installation existante, créer pecule_demo à la main.
+  demo:
+    enabled: true
+    name: pecule_demo
+    user: pecule_demo
+  persistence:
+    size: 10Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+  # Sauvegarde logique (mysqldump) planifiée, en plus des sauvegardes du serveur Pécule
+  backup:
+    enabled: false
+    schedule: "0 3 * * *"
+    retentionDays: 7
+    size: 5Gi
+    storageClass: ""
+    existingClaim: ""    # PVC déjà créé (autre StorageClass / autre emplacement) : le chart n'en crée pas
+    nfs:                 # ou montage NFS direct, sans PV/PVC (prioritaire)
+      server: ""         # ex. truenas.infra.local
+      path: ""           # ex. /mnt/services/pecule_backup
+    resources: {}
+  # Limite l'accès au port 3306 aux pods de l'appli (et au job de sauvegarde)
+  networkPolicy:
+    enabled: false
+  resources: {}
+  podAnnotations: {}
+  # true : podAffinity obligatoire vers le pod de l'appli (même nœud, quel que soit le nœud choisi par le scheduler).
+  colocateWithApp: false
+  # Vides = hérités des nodeSelector / affinity / tolerations globaux (même placement que l'appli).
+  # Renseignés = remplacent les valeurs globales pour la base.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+externalDatabase:
+  # mysql://utilisateur:motdepasse@hote:3306/pecule  (TLS conseillé : ?ssl={"rejectUnauthorized":true})
+  # Ignoré si secrets.existingSecret fournit DATABASE_URL.
+  url: ""
+
+# --- Sauvegardes du serveur (BACKUP_DIR=/app/data/sauvegardes) -----------------
+persistence:
+  enabled: true        # false = emptyDir : les sauvegardes disparaissent à chaque redémarrage
+  existingClaim: ""    # PVC déjà créé (autre StorageClass / autre emplacement) : le chart n'en crée pas
+  nfs:                 # ou montage NFS direct, sans PV/PVC (prioritaire)
+    server: ""         # ex. truenas.infra.local
+    path: ""           # ex. /mnt/services/pecule_backup
+  size: 5Gi
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  annotations: {}
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 3000
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+    # cert-manager.io/cluster-issuer: letsencrypt
+  hosts:
+    - host: pecule.exemple.fr
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+    # - secretName: pecule-tls
+    #   hosts: [pecule.exemple.fr]
+
+# fsGroup pour que le compte du serveur écrive dans le volume de sauvegardes.
+# 1000 = utilisateur « node » des images Node : à vérifier avec `docker run --rm --entrypoint id ghcr.io/enki-engineer/pecule`.
+podSecurityContext:
+  fsGroup: 1000
+securityContext:         # équivalent de no-new-privileges + cap_drop ALL du compose
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
+podLabels: {}
+extraEnv: []
+extraVolumes: []        # volumes supplémentaires de l'appli
+extraVolumeMounts: []   # montages supplémentaires de l'appli
+extraEnvFrom: []
+
+waitForDatabase:
+  image: busybox:1.37

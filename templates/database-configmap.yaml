@@ -1,0 +1,29 @@
+{{- if .Values.database.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pecule.db.fullname" . }}
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+data:
+  pecule.cnf: |
+    {{- .Values.database.extraConfig | nindent 4 }}
+    [mariadb]
+    max_allowed_packet = {{ .Values.database.maxAllowedPacket }}
+  {{- if .Values.database.demo.enabled }}
+  # Sourcé par l'entrypoint MariaDB, une seule fois, à la création du volume (docker_process_sql vient de l'entrypoint).
+  10-demo.sh: |
+    #!/bin/bash
+    if [ -n "${DEMO_DB_PASSWORD}" ]; then
+    pw=${DEMO_DB_PASSWORD//\\/\\\\}
+    pw=${pw//\'/\'\'}
+    docker_process_sql <<SQL
+    CREATE DATABASE IF NOT EXISTS \`${DEMO_DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE USER IF NOT EXISTS '${DEMO_DB_USER}'@'%' IDENTIFIED BY '${pw}';
+    GRANT ALL PRIVILEGES ON \`${DEMO_DB_NAME}\`.* TO '${DEMO_DB_USER}'@'%';
+    FLUSH PRIVILEGES;
+    SQL
+    fi
+  {{- end }}
+{{- end }}

@@ -1,0 +1,158 @@
+{{- if .Values.database.enabled }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "pecule.db.fullname" . }}
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+spec:
+  replicas: 1
+  serviceName: {{ include "pecule.db.fullname" . }}
+  selector:
+    matchLabels:
+      {{- include "pecule.db.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/database-configmap.yaml") . | sha256sum }}
+        {{- with .Values.database.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "pecule.db.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "pecule.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      containers:
+        - name: mariadb
+          image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"
+          imagePullPolicy: {{ .Values.database.image.pullPolicy }}
+          args: ["--max-allowed-packet={{ .Values.database.maxAllowedPacket }}"]
+          securityContext:
+            allowPrivilegeEscalation: false   # no-new-privileges, comme dans le compose
+          env:
+            - name: MARIADB_DATABASE
+              value: {{ .Values.database.name | quote }}
+            - name: MARIADB_USER
+              value: {{ .Values.database.user | quote }}
+            - name: MARIADB_ROOT_HOST
+              value: localhost
+            - name: MARIADB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DB_PASSWORD
+            - name: MARIADB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DB_ROOT_PASSWORD
+            {{- if .Values.database.demo.enabled }}
+            - name: DEMO_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "pecule.secretName" . }}
+                  key: DEMO_DB_PASSWORD
+                  optional: true
+            - name: DEMO_DB_NAME
+              value: {{ .Values.database.demo.name | quote }}
+            - name: DEMO_DB_USER
+              value: {{ .Values.database.demo.user | quote }}
+            {{- end }}
+          ports:
+            - name: mysql
+              containerPort: 3306
+          startupProbe:
+            exec:
+              command: ["healthcheck.sh", "--connect", "--innodb_initialized"]
+            periodSeconds: 5
+            failureThreshold: 40
+          readinessProbe:
+            exec:
+              command: ["healthcheck.sh", "--connect", "--innodb_initialized"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["healthcheck.sh", "--connect"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.database.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/mysql
+            {{- if .Values.secretsStore.enabled }}
+            - name: secrets-store
+              mountPath: {{ .Values.secretsStore.mountPath }}
+              readOnly: true
+            {{- end }}
+            - name: config
+              mountPath: /etc/mysql/conf.d/pecule.cnf
+              subPath: pecule.cnf
+              readOnly: true
+            {{- if .Values.database.demo.enabled }}
+            - name: config
+              mountPath: /docker-entrypoint-initdb.d/10-demo.sh
+              subPath: 10-demo.sh
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "pecule.db.fullname" . }}
+        {{- if .Values.secretsStore.enabled }}
+        # Monter le volume CSI fait créer le Secret synchronisé (secretObjects) avant le démarrage de MariaDB.
+        - name: secrets-store
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ required "secretsStore.secretProviderClass est requis" .Values.secretsStore.secretProviderClass | quote }}
+        {{- end }}
+      {{- with (default .Values.nodeSelector .Values.database.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- $aff := deepCopy (default .Values.affinity .Values.database.affinity) }}
+      {{- if .Values.database.colocateWithApp }}
+      {{- $_ := set $aff "podAffinity" (dict "requiredDuringSchedulingIgnoredDuringExecution" (list (dict "labelSelector" (dict "matchLabels" (fromYaml (include "pecule.selectorLabels" .))) "topologyKey" "kubernetes.io/hostname"))) }}
+      {{- end }}
+      {{- with $aff }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (default .Values.tolerations .Values.database.tolerations) }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          {{- toYaml .Values.database.persistence.accessModes | nindent 10 }}
+        {{- with .Values.database.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.database.persistence.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pecule.db.fullname" . }}
+  labels:
+    {{- include "pecule.labels" . | nindent 4 }}
+    app.kubernetes.io/component: database
+spec:
+  clusterIP: None
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+  selector:
+    {{- include "pecule.db.selectorLabels" . | nindent 4 }}
+{{- end }}
