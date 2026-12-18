@@ -3,3 +3,6 @@
 
 # kubeconfig
 **/*/kubeconfig
+
+# config deployment pecule
+pecule-*.yaml
