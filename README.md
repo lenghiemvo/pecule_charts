@@ -55,3 +55,17 @@ Pécule ne gère que MySQL/MariaDB, pas PostgreSQL : le chart déploie son propr
 | Externe | `database.enabled=false` + `externalDatabase.url` (MariaDB/MySQL uniquement) |
 
 Les mots de passe ne servent qu'à la création du volume : les changer ensuite dans le Secret ne modifie pas la base existante.
+
+## Releases creation
+
+### empty branch creation
+
+```bash
+git switch --orphan gh-pages && git commit --allow-empty -m "init gh-pages" && git push origin gh-pages && git switch main
+```
+
+### github configuration
+
+    `Settings → General` : Rendre le repo Public
+    `Settings → Pages` : choisir la source « Deploy from a branch », branche gh-pages, dossier / (root)
+    `Settings → Actions → General → Workflow permissions` : activer « Read and write permissions »
